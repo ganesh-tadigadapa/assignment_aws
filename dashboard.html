@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Student Dashboard</title>
+
+    <!-- Bootstrap -->
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+
+    <!-- Custom CSS -->
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="bg-light">
+
+<!-- NAVBAR -->
+<nav class="navbar navbar-expand-lg navbar-dark bg-primary">
+    <div class="container">
+        <span class="navbar-brand">Assignment System</span>
+        <button class="btn btn-light" onclick="logout()">Logout</button>
+    </div>
+</nav>
+
+<div class="container mt-5">
+
+    <!-- HEADER -->
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2>Student Dashboard</h2>
+        <button class="btn btn-success" onclick="goToUpload()">+ Upload Assignment</button>
+    </div>
+
+    <!-- USER INFO -->
+    <div class="card shadow p-3 mb-4">
+        <h5>Welcome 👋</h5>
+        <p id="userInfo" class="text-muted"></p>
+    </div>
+
+    <!-- SUBMISSIONS -->
+    <div class="card shadow p-3">
+        <h5 class="mb-3">Your Submissions</h5>
+
+        <ul id="submissionList" class="list-group"></ul>
+
+        <!-- Empty state -->
+        <p id="emptyMsg" class="text-muted mt-3" style="display:none;">
+            No submissions yet.
+        </p>
+    </div>
+
+</div>
+
+<script src="js/script.js"></script>
+
+<script>
+    loadDashboard();
+    loadUserInfo();
+</script>
+
+</body>
+</html>

@@ -1,0 +1,179 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Lambda function for upload notifications'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues: [development, staging, production]
+
+Resources:
+  # Lambda Execution Role
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${Environment}-assignment-lambda-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: S3ReadAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: 'arn:aws:s3:::assignment-submissions-bucket/*'
+        - PolicyName: RDSAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - rds:Connect
+                  - rds:Describe*
+                Resource: '*'
+        - PolicyName: SESAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ses:SendEmail
+                  - ses:SendRawEmail
+                Resource: '*'
+
+  # Lambda Function
+  UploadNotificationFunction:
+    Type: AWS::Function
+    Properties:
+      FunctionName: !Sub '${Environment}-upload-notification'
+      Runtime: nodejs18.x
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Handler: index.handler
+      Timeout: 30
+      Environment:
+        Variables:
+          DB_HOST: !Ref RDSHost
+          DB_USER: !Ref DBUser
+          DB_PASSWORD: !Ref DBPassword
+          DB_NAME: assignment_system
+          SES_REGION: us-east-1
+      Code:
+        ZipFile: |
+          const mysql = require('mysql2/promise');
+          const AWS = require('aws-sdk');
+          const ses = new AWS.SES({ region: process.env.SES_REGION });
+
+          exports.handler = async (event) => {
+              try {
+                  // Parse S3 event
+                  const s3Record = event.Records[0].s3;
+                  const bucketName = s3Record.bucket.name;
+                  const objectKey = decodeURIComponent(s3Record.object.key.replace(/\+/g, ' '));
+                  
+                  // Extract student email from object key (assuming format: timestamp-filename)
+                  const timestamp = objectKey.split('-')[0];
+                  
+                  // Connect to database
+                  const connection = await mysql.createConnection({
+                      host: process.env.DB_HOST,
+                      user: process.env.DB_USER,
+                      password: process.env.DB_PASSWORD,
+                      database: process.env.DB_NAME
+                  });
+                  
+                  // Get submission details
+                  const [submissions] = await connection.execute(
+                      'SELECT s.*, u.name, u.email as student_email FROM submissions s JOIN users u ON s.student_email = u.email WHERE s.file_url LIKE ? ORDER BY s.timestamp DESC LIMIT 1',
+                      [`%${objectKey}%`]
+                  );
+                  
+                  if (submissions.length > 0) {
+                      const submission = submissions[0];
+                      
+                      // Send notification email
+                      const emailParams = {
+                          Destination: {
+                              ToAddresses: [submission.student_email]
+                          },
+                          Message: {
+                              Body: {
+                                  Html: {
+                                      Charset: 'UTF-8',
+                                      Data: `
+                                          <h2>Assignment Upload Confirmation</h2>
+                                          <p>Dear ${submission.name},</p>
+                                          <p>Your assignment has been successfully uploaded:</p>
+                                          <ul>
+                                              <li><strong>Subject:</strong> ${submission.subject}</li>
+                                              <li><strong>File:</strong> ${submission.file_name}</li>
+                                              <li><strong>Upload Time:</strong> ${new Date(submission.timestamp).toLocaleString()}</li>
+                                          </ul>
+                                          <p>Thank you for using the Assignment Submission System.</p>
+                                      `
+                                  },
+                                  Text: {
+                                      Charset: 'UTF-8',
+                                      Data: `Assignment Upload Confirmation\n\nDear ${submission.name},\n\nYour assignment has been successfully uploaded:\n\nSubject: ${submission.subject}\nFile: ${submission.file_name}\nUpload Time: ${new Date(submission.timestamp).toLocaleString()}\n\nThank you for using the Assignment Submission System.`
+                                  }
+                              },
+                              Subject: {
+                                  Charset: 'UTF-8',
+                                  Data: 'Assignment Upload Confirmation'
+                              }
+                          },
+                          Source: 'noreply@assignmentsystem.com'
+                      };
+                      
+                      await ses.sendEmail(emailParams).promise();
+                      console.log(`Notification sent to ${submission.student_email}`);
+                  }
+                  
+                  await connection.end();
+                  
+                  return {
+                      statusCode: 200,
+                      body: JSON.stringify({
+                          message: 'Notification processed successfully'
+                      })
+                  };
+              } catch (error) {
+                  console.error('Error processing upload notification:', error);
+                  throw error;
+              }
+          };
+
+  # S3 Bucket Notification
+  S3BucketNotification:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: assignment-submissions-bucket
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:Put
+            Function: !GetAtt UploadNotificationFunction.Arn
+
+  # Lambda Permission for S3
+  S3InvokeLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref UploadNotificationFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceArn: arn:aws:s3:::assignment-submissions-bucket
+
+Outputs:
+  LambdaFunctionArn:
+    Description: ARN of the Lambda function
+    Value: !GetAtt UploadNotificationFunction.Arn
+    Export:
+      Name: !Sub '${Environment}-UploadNotification-Lambda-ARN'

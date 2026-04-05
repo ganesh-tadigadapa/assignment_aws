@@ -1,0 +1,96 @@
+/* Global */
+body {
+    font-family: 'Segoe UI', sans-serif;
+    background: linear-gradient(to right, #eef2f3, #ffffff);
+}
+
+/* Card Styling */
+.card {
+    border: none;
+    border-radius: 18px;
+    transition: 0.3s ease;
+}
+
+.card:hover {
+    transform: translateY(-5px);
+}
+
+/* Container spacing */
+.container {
+    max-width: 900px;
+}
+
+/* Headings */
+h2, h3 {
+    font-weight: 600;
+    color: #333;
+}
+
+/* Inputs */
+input, select {
+    border-radius: 10px !important;
+    border: 1px solid #ddd !important;
+    transition: 0.3s;
+}
+
+input:focus, select:focus {
+    border-color: #0d6efd !important;
+    box-shadow: 0 0 5px rgba(13,110,253,0.3);
+}
+
+/* Buttons */
+.btn {
+    border-radius: 10px;
+    font-weight: 500;
+    transition: 0.3s;
+}
+
+/* Button hover effects */
+.btn-primary:hover {
+    background-color: #0b5ed7;
+}
+
+.btn-success:hover {
+    background-color: #157347;
+}
+
+.btn-danger:hover {
+    background-color: #bb2d3b;
+}
+
+/* Upload box */
+.upload-box {
+    border: 2px dashed #0d6efd;
+    padding: 20px;
+    border-radius: 12px;
+    text-align: center;
+    background: #f8fbff;
+}
+
+/* List group items */
+.list-group-item {
+    border-radius: 8px !important;
+    margin-bottom: 8px;
+    border: none;
+    box-shadow: 0 2px 5px rgba(0,0,0,0.05);
+}
+
+/* Links */
+a {
+    text-decoration: none;
+    color: #0d6efd;
+}
+
+a:hover {
+    text-decoration: underline;
+}
+
+/* Center login/register */
+.vh-100 {
+    height: 100vh;
+}
+
+/* Smooth animation */
+* {
+    transition: all 0.2s ease-in-out;
+}

@@ -1,5 +1,5 @@
 // ================= CONFIGURATION =================
-const API_BASE_URL = 'http://localhost:3000';
+const API_BASE_URL = 'http://assignment-alb-1205656547.us-east-1.elb.amazonaws.com';
 
 // ================= REGISTER =================
 async function register(event) {

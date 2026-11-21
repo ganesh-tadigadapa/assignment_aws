@@ -1,312 +1,124 @@
 # Student Assignment Submission System (AWS)
 
-A full-stack web application built with AWS services where students can register/login and upload assignments, and faculty can view all submissions.
+This started as a cloud computing assignment. I wanted to do more than put one server on EC2, so I used it to learn how the usual AWS pieces fit together: a load balancer in front of an Auto Scaling group, a managed database on RDS, file storage on S3 and a Lambda that reacts to uploads.
 
-## 🏗️ Architecture Overview
+The app itself is simple. Students register, log in and upload assignments for a subject. Faculty log in and see every submission.
 
-```
-User → Load Balancer → EC2 Backend → RDS
-↓
-S3
-↓
-CloudWatch
-```
-
-## 🚀 Features
-
-### Core Features
-- **User Authentication**: Registration and login with role-based access (Student/Faculty)
-- **Assignment Upload**: Students can upload assignments with subjects
-- **Submission Tracking**: Students view their submissions, faculty view all submissions
-- **File Storage**: Secure file storage using AWS S3
-- **Real Database**: Persistent data storage using AWS RDS (MySQL)
-
-### Advanced AWS Features
-- **Auto Scaling**: Automatic scaling based on CPU utilization
-- **Load Balancing**: Application Load Balancer for high availability
-- **Email Notifications**: Lambda function sends upload confirmations
-- **Monitoring**: CloudWatch alarms and logging
-- **Security**: IAM roles, VPC isolation, private S3 buckets
-
-## 📁 Project Structure
+## How it's set up
 
 ```
-project_aws/
-├── frontend/
-│   ├── index.html          # Login page
-│   ├── register.html      # Registration page
-│   ├── dashboard.html     # Student dashboard
-│   ├── faculty.html        # Faculty dashboard
-│   ├── upload.html         # Assignment upload
-│   ├── css/
-│   │   └── style.css       # Custom styling
-│   └── js/
-│       └── script.js       # Frontend JavaScript
-├── backend/
-│   ├── package.json        # Node.js dependencies
-│   ├── server.js           # Express server
-│   └── .env.example        # Environment variables template
-├── aws/
-│   ├── iam/
-│   │   ├── ec2-s3-policy.json
-│   │   └── ec2-instance-role.json
-│   ├── vpc/
-│   │   └── vpc-configuration.yaml
-│   ├── scaling/
-│   │   └── load-balancer-auto-scaling.yaml
-│   └── lambda/
-│       └── upload-notification.yaml
-└── README.md
+            Student / Faculty
+                    |
+       Application Load Balancer
+                    |
+     Auto Scaling group (EC2, 2 to 6)
+       |                         |
+   RDS database            S3 bucket (private)
+                                 |
+                       Lambda on upload -> SES email
+
+   CloudWatch alarms on EC2 CPU and RDS
+   all inside a VPC, EC2 uses an IAM role for S3
 ```
 
-## 🛠️ Technology Stack
+Everything AWS-side is in the repo, either as a CloudFormation template or as CLI commands in `deployment/deploy.sh`:
 
-### Frontend
-- **HTML5** & **CSS3** (Bootstrap 5)
-- **JavaScript** (ES6+)
-- **Fetch API** for backend communication
+- **VPC** (`aws/vpc/`): two public and two private subnets, an internet gateway, and security groups for EC2 and the database.
+- **Load balancer + Auto Scaling** (`aws/scaling/`): an ALB, a launch template (t3.micro, Amazon Linux 2) whose user data installs Node 18 and starts the backend, and an Auto Scaling group with min 2, max 6, ELB health checks and target tracking on CPU. There are also CloudWatch alarms for high (>70%) and low (<25%) CPU.
+- **S3**: the bucket is created with default encryption and public access blocked. The backend uploads files with a private ACL.
+- **IAM** (`aws/iam/`): an EC2 role that can read and write objects in the bucket and write CloudWatch logs.
+- **RDS**: `deploy.sh` creates a MySQL instance. `aws/rds/` has a separate template for a PostgreSQL instance in the private subnets (Multi-AZ, encrypted, with CloudWatch alarms for CPU, memory and storage).
+- **Lambda** (`aws/lambda/`): triggered when an object lands in the bucket. It looks up the submission in the database and emails the student a confirmation through SES.
 
-### Backend
-- **Node.js** (Express.js)
-- **MySQL** (AWS RDS)
-- **JWT** for authentication
-- **Multer** for file uploads
-- **AWS SDK** for S3 integration
+## The backend
 
-### AWS Services
-- **EC2**: Application servers
-- **RDS**: MySQL database
-- **S3**: File storage
-- **Application Load Balancer**: Traffic distribution
-- **Auto Scaling Group**: Automatic scaling
-- **Lambda**: Email notifications
-- **CloudWatch**: Monitoring and logging
-- **IAM**: Security and access management
-- **VPC**: Network isolation
+Node.js with Express. Passwords are hashed with bcrypt, sessions use JWT, and uploads go through Multer (10 MB limit). The frontend is plain HTML, Bootstrap 5 and JavaScript using `fetch`.
 
-## 🚀 Deployment Instructions
+There are three versions of the server in `backend/`, because the project moved around while I was building it:
 
-### Prerequisites
-- AWS CLI installed and configured
-- Node.js 18+ installed
-- AWS account with appropriate permissions
+- `server.js`: the original version. MySQL for the database and real uploads to S3.
+- `server-prisma.js`: the later version, using PostgreSQL through Prisma (`backend/prisma/schema.prisma`). It saves submissions to the database but doesn't upload the file to S3 yet, it just records the file name.
+- `server-local.js`: keeps everything in memory, so I could test the frontend without any database.
 
-### Step 1: Set up VPC and Networking
+All three expose the same API:
+
+| Method | Endpoint | What it does | Auth |
+|---|---|---|---|
+| POST | `/register` | create an account (student or faculty) | none |
+| POST | `/login` | log in, returns a JWT | none |
+| POST | `/upload` | upload an assignment | JWT |
+| GET | `/student/submissions` | your own submissions | JWT |
+| GET | `/faculty/submissions` | all submissions | JWT, faculty only |
+| GET | `/health` | health check (used by the load balancer) | none |
+
+## Deploying to AWS
+
+You need the AWS CLI configured and Node 18+. `deployment/deploy.sh` runs the whole thing in order (VPC, S3, RDS, IAM, scaling, Lambda), then points the frontend at the load balancer and writes `backend/.env`. `deployment/cleanup.sh` tears it down.
+
+If you'd rather do it step by step:
+
 ```bash
-aws cloudformation create-stack \
-  --stack-name assignment-vpc \
-  --template-body file://aws/vpc/vpc-configuration.yaml \
-  --parameters ParameterKey=Environment,ParameterValue=production \
-  --capabilities CAPABILITY_IAM
-```
+# 1. network
+aws cloudformation deploy --stack-name assignment-vpc \
+  --template-file aws/vpc/vpc-configuration.yaml \
+  --parameter-overrides Environment=production --capabilities CAPABILITY_IAM
 
-### Step 2: Create S3 Bucket
-```bash
-aws s3 mb s3://assignment-submissions-bucket
-aws s3api put-bucket-encryption \
-  --bucket assignment-submissions-bucket \
+# 2. S3 bucket, with encryption on
+aws s3 mb s3://<your-bucket>
+aws s3api put-bucket-encryption --bucket <your-bucket> \
   --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
-```
 
-### Step 3: Set up RDS Database
-```bash
-aws rds create-db-instance \
-  --db-instance-identifier assignment-system-db \
-  --db-instance-class db.t3.micro \
-  --engine mysql \
-  --master-username admin \
-  --master-user-password YourSecurePassword123! \
-  --allocated-storage 20 \
-  --vpc-security-group-ids sg-xxxxxxxxx \
-  --db-subnet-group-name default
-```
+# 3. database (MySQL here; aws/rds/postgresql-setup.yaml is the Postgres option)
+aws rds create-db-instance --db-instance-identifier assignment-db \
+  --db-instance-class db.t3.micro --engine mysql --allocated-storage 20 \
+  --master-username admin --master-user-password <password> \
+  --vpc-security-group-ids <rds-sg> --db-subnet-group-name default
 
-### Step 4: Create IAM Role and Instance Profile
-```bash
-aws iam create-role --role-name assignment-ec2-role --assume-role-policy-document file://aws/iam/ec2-instance-role.json
-aws iam put-role-policy --role-name assignment-ec2-role --policy-name S3RDSAccess --policy-document file://aws/iam/ec2-s3-policy.json
-aws iam create-instance-profile --instance-profile-name assignment-ec2-profile
-aws iam add-role-to-instance-profile --instance-profile-name assignment-ec2-profile --role-name assignment-ec2-role
-```
+# 4. IAM role for the EC2 instances
+aws iam create-role --role-name assignment-ec2-role \
+  --assume-role-policy-document file://aws/iam/ec2-instance-role.json
+aws iam put-role-policy --role-name assignment-ec2-role --policy-name S3RDSAccess \
+  --policy-document file://aws/iam/ec2-s3-policy.json
 
-### Step 5: Deploy Auto Scaling and Load Balancer
-```bash
-aws cloudformation create-stack \
-  --stack-name assignment-scaling \
-  --template-body file://aws/scaling/load-balancer-auto-scaling.yaml \
-  --parameters \
-    ParameterKey=Environment,ParameterValue=production \
-    ParameterKey=VPCId,ParameterValue=vpc-xxxxxxxxx \
-    ParameterKey=PublicSubnet1Id,ParameterValue=subnet-xxxxxxxxx \
-    ParameterKey=PublicSubnet2Id,ParameterValue=subnet-xxxxxxxxx \
-    ParameterKey=EC2SecurityGroupId,ParameterValue=sg-xxxxxxxxx \
+# 5. load balancer + auto scaling
+aws cloudformation deploy --stack-name assignment-scaling \
+  --template-file aws/scaling/load-balancer-auto-scaling.yaml \
+  --parameter-overrides Environment=production VPCId=<vpc> \
+    PublicSubnet1Id=<subnet> PublicSubnet2Id=<subnet> EC2SecurityGroupId=<sg> \
   --capabilities CAPABILITY_IAM
+
+# 6. upload notification lambda
+#    (the template has !Ref RDSHost / DBUser / DBPassword placeholders that
+#     deploy.sh replaces with real values first, so do the same by hand)
+aws cloudformation deploy --stack-name assignment-lambda \
+  --template-file aws/lambda/upload-notification.yaml \
+  --parameter-overrides Environment=production --capabilities CAPABILITY_IAM
 ```
 
-### Step 6: Deploy Lambda for Email Notifications
+Then copy `backend/.env.example` to `backend/.env` and fill in the bucket name, database endpoint and a JWT secret. The site is served at the load balancer's DNS name.
+
+## Running it locally
+
+The Postgres version is the easiest to run locally since there's a `docker-compose.yml` for the database (and pgAdmin on port 5050):
+
 ```bash
-aws cloudformation create-stack \
-  --stack-name assignment-lambda \
-  --template-body file://aws/lambda/upload-notification.yaml \
-  --parameters ParameterKey=Environment,ParameterValue=production \
-  --capabilities CAPABILITY_IAM
-```
-
-### Step 7: Configure Environment Variables
-Create `.env` file in backend directory:
-```bash
-cp backend/.env.example backend/.env
-```
-
-Update `.env` with your AWS resources:
-```env
-AWS_REGION=us-east-1
-S3_BUCKET_NAME=assignment-submissions-bucket
-DB_HOST=your-rds-endpoint.rds.amazonaws.com
-DB_USER=admin
-DB_PASSWORD=YourSecurePassword123!
-DB_NAME=assignment_system
-JWT_SECRET=your-super-secret-jwt-key-change-this-in-production
-PORT=3000
-NODE_ENV=production
-```
-
-### Step 8: Test the Application
-1. Get the Load Balancer DNS name:
-```bash
-aws elbv2 describe-load-balancers --names production-assignment-alb --query 'LoadBalancers[0].DNSName'
-```
-
-2. Access the application using the Load Balancer DNS name
-3. Test registration, login, assignment upload, and faculty dashboard
-
-## 🔧 Configuration Details
-
-### Database Schema
-
-#### Users Table
-```sql
-CREATE TABLE users (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(255) NOT NULL,
-    email VARCHAR(255) UNIQUE NOT NULL,
-    password VARCHAR(255) NOT NULL,
-    role ENUM('student', 'faculty') NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-```
-
-#### Submissions Table
-```sql
-CREATE TABLE submissions (
-    id INT AUTO_INCREMENT PRIMARY KEY,
-    student_email VARCHAR(255) NOT NULL,
-    subject VARCHAR(255) NOT NULL,
-    file_url VARCHAR(500) NOT NULL,
-    file_name VARCHAR(255) NOT NULL,
-    timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (student_email) REFERENCES users(email) ON DELETE CASCADE
-);
-```
-
-### API Endpoints
-
-| Method | Endpoint | Description | Authentication |
-|--------|----------|-------------|----------------|
-| POST | `/register` | User registration | None |
-| POST | `/login` | User login | None |
-| POST | `/upload` | Upload assignment | JWT Token |
-| GET | `/student/submissions` | Get student submissions | JWT Token |
-| GET | `/faculty/submissions` | Get all submissions | JWT Token (Faculty) |
-| GET | `/health` | Health check | None |
-
-## 🔒 Security Features
-
-- **IAM Roles**: EC2 instances have minimal required permissions
-- **VPC Isolation**: Database in private subnets
-- **Private S3**: Bucket not publicly accessible
-- **JWT Authentication**: Secure token-based authentication
-- **Password Hashing**: bcrypt for secure password storage
-- **CORS**: Configured for specific origins
-- **Input Validation**: Server-side validation for all inputs
-
-## 📊 Monitoring and Scaling
-
-### Auto Scaling Configuration
-- **Min Instances**: 2
-- **Max Instances**: 6
-- **Target CPU**: 60% (scale out), 20% (scale in)
-- **Health Checks**: ELB health checks on `/health` endpoint
-
-### CloudWatch Alarms
-- High CPU utilization (>70%)
-- Low CPU utilization (<25%)
-- Application errors via logs
-
-## 💰 Cost Optimization
-
-- **t3.micro instances** for EC2 (Free Tier eligible)
-- **db.t3.micro** for RDS (Free Tier eligible)
-- **S3 Standard** storage with lifecycle policies
-- **Auto Scaling** to scale down during low traffic
-- **Load Balancer** only when needed
-
-## 🧪 Testing
-
-### Local Development
-1. Start backend server:
-```bash
+docker-compose up -d
 cd backend
 npm install
-npm run dev
+cp .env.local .env        # points at the local Postgres
+npx prisma migrate dev    # creates the tables
+node server-prisma.js     # API on http://localhost:3000
 ```
 
-2. Update frontend API URL:
-```javascript
-const API_BASE_URL = 'http://localhost:3000';
-```
+Or skip the database completely with `node server-local.js`.
 
-3. Open `index.html` in browser
+`js/script.js` has `API_BASE_URL` set to the load balancer address I deployed to, so change it to `http://localhost:3000` and open `index.html` in the browser.
 
-### Production Testing
-1. Use Load Balancer DNS name
-2. Test all user flows
-3. Verify file uploads to S3
-4. Check email notifications
-5. Monitor CloudWatch metrics
+More notes on the Postgres setup are in `docs/postgresql-setup.md`.
 
-## 🔄 CI/CD Pipeline (Optional)
+## Things I'd still fix
 
-For automated deployments, you can set up:
-- **AWS CodePipeline** for CI/CD
-- **AWS CodeBuild** for building and testing
-- **AWS CodeDeploy** for deployment
-- **GitHub Actions** as alternative
-
-## 📝 Troubleshooting
-
-### Common Issues
-
-1. **CORS Errors**: Ensure backend allows frontend origin
-2. **Database Connection**: Check security group and VPC settings
-3. **S3 Upload Errors**: Verify IAM permissions and bucket policy
-4. **Lambda Failures**: Check CloudWatch logs for Lambda function
-5. **Load Balancer Health**: Verify target group health checks
-
-### Logs and Monitoring
-- **Application Logs**: CloudWatch Logs
-- **Access Logs**: Load Balancer access logs
-- **Database Logs**: RDS enhanced monitoring
-- **S3 Access Logs**: S3 server access logging
-
-## 📞 Support
-
-For issues and questions:
-1. Check CloudWatch logs
-2. Verify AWS resource configurations
-3. Review security group rules
-4. Ensure environment variables are correct
-
----
-
-**Note**: This project demonstrates enterprise-grade AWS architecture with scalability, security, and monitoring best practices.
+- The database story is split: `server.js`, `deploy.sh` and the Lambda use MySQL, while the Prisma server and the RDS template use PostgreSQL. I'd pick one (probably Postgres) and finish moving everything over, including real S3 uploads in `server-prisma.js`.
+- `server.js` uses `mysql2`, which isn't in `package.json`, so it needs `npm install mysql2` first.
+- The Lambda template declares the function as `AWS::Function` instead of `AWS::Lambda::Function`, and its inline code requires `mysql2`, which isn't available in an inline Lambda. Both need fixing before that stack will deploy and run.
+- The EC2 security group allows SSH and port 3000 from anywhere. Fine for a class project, not for anything real.

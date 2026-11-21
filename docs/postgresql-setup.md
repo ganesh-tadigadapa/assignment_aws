@@ -93,12 +93,12 @@ aws rds create-db-instance \
 
 **For Local Development (.env):**
 ```env
-DATABASE_URL="postgresql://postgres:password@localhost:5432/assignment_system"
+DATABASE_URL="postgresql://postgres:YOUR_PASSWORD@localhost:5432/assignment_system"
 ```
 
 **For AWS Production (.env.production):**
 ```env
-DATABASE_URL="postgresql://postgres:YourSecurePassword123!@assignment-postgres.xxxxxxxxxx.us-east-1.rds.amazonaws.com:5432/assignment_system"
+DATABASE_URL="postgresql://postgres:YOUR_PASSWORD@assignment-postgres.xxxxxxxxxx.us-east-1.rds.amazonaws.com:5432/assignment_system"
 ```
 
 ### 4. Database Migration
